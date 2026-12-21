@@ -1,0 +1,30 @@
+{
+    "version": "2.0.0",
+    "configurations": [
+        {
+            "name": "Debug Galaxy camera (GDB x64)",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/camera.exe",
+            "args": [],
+            "stopAtEntry": false,
+            "cwd": "${workspaceFolder}",
+            "environment": [
+                {
+                    "name": "PATH",
+                    "value": "E:\\GalaxySDK\\APIDll\\Win64;E:\\GalaxySDK\\GenICam\\bin\\Win64_x64;E:\\MinGW64\\mingw64\\bin;${env:PATH}"
+                }
+            ],
+            "externalConsole": false,
+            "MIMode": "gdb",
+            "miDebuggerPath": "E:/MinGW64/mingw64/bin/gdb.exe",
+            "setupCommands": [
+                {
+                    "text": "-enable-pretty-printing",
+                    "ignoreFailures": true
+                }
+            ],
+            "preLaunchTask": "Build Galaxy camera (MinGW x64)"
+        }
+    ]
+}

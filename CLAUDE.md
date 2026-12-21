@@ -1,0 +1,72 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Overview
+
+Tools for a Daheng Galaxy (大恒) GigE industrial camera on Windows, built with MinGW g++ (not MSVC) against the Galaxy C API (`GxIAPI.h`). Two programs:
+
+- `camera.cpp` -> `camera.exe`: minimal CLI, grabs one frame, saves `capture.bmp`.
+- `gui/` -> `camera_gui.exe`: Win32 GUI debug tool for exposure / gain / pixel format / trigger modes (software single, timed software, external hardware trigger + `TriggerDelay`), live preview, auto-saving of every acquired frame to a chosen folder, and an image-processing hook. Pure Win32 + GDI, no third-party GUI library; OpenCV (core/imgproc/imgcodecs/dnn, v4.13.0) is statically linked from `third_party/opencv`.
+
+There is no test suite or lint step.
+
+## Build & Run
+
+VS Code tasks (`.vscode/tasks.json`, `Ctrl+Shift+B` runs the default = GUI task). Both tasks set `TMP`/`TEMP` to `<root>/.tmp` so all caches stay inside the project root.
+
+GUI (default task `Build camera GUI (MinGW x64)`, static stripped release, ~3.3 MB with OpenCV):
+
+```bash
+E:/MinGW64/mingw64/bin/g++.exe -std=c++17 -Os -s -static -Wall -Wextra -municode -mwindows \
+  -isystem "E:/GalaxySDK/Development/VC SDK/inc" \
+  -isystem "E:/Code/C/third_party/opencv/include" \
+  gui/main.cpp gui/device.cpp gui/frame.cpp gui/process.cpp \
+  "E:/GalaxySDK/Development/VC SDK/lib/x64/GxIAPI.lib" \
+  "E:/GalaxySDK/Development/VC SDK/lib/x64/DxImageProc.lib" \
+  -L "E:/Code/C/third_party/opencv/x64/mingw/staticlib" \
+  -lopencv_world4130 -llibprotobuf -llibjpeg-turbo -llibpng -llibopenjp2 -lzlib \
+  -lpthread -lole32 -luuid \
+  -o camera_gui.exe
+```
+
+(`-lole32` is required by OpenCV core's tempfile, `-luuid` by the folder picker's `CLSID_FileOpenDialog`/`IID_IFileOpenDialog`; the 3rdparty libs are the static-lib deps of opencv_world.)
+
+(Drop `-s -static`, add `-g` when debugging with gdb.)
+
+CLI (task `Build Galaxy camera (MinGW x64)`):
+
+```bash
+E:/MinGW64/mingw64/bin/g++.exe -std=c++17 -g -O0 -Wall -Wextra \
+  -isystem "E:/GalaxySDK/Development/VC SDK/inc" \
+  "E:/Code/C/camera.cpp" "E:/GalaxySDK/Development/VC SDK/lib/x64/GxIAPI.lib" \
+  -o "E:/Code/C/camera.exe"
+```
+
+- Runtime needs Galaxy DLL dirs on `PATH`: `E:\GalaxySDK\APIDll\Win64` and `E:\GalaxySDK\GenICam\bin\Win64_x64` (the `launch.json` config for the CLI sets this). The GUI exe is static (`-static`) so it does not need MinGW runtime DLLs; a dev build without `-static` needs `E:/MinGW64/mingw64/bin` on `PATH` too.
+- `camera.cpp` must be passed as an **absolute path** (the VS Code task does via `${workspaceFolder}/camera.cpp`): its output BMP path is derived from `std::filesystem::absolute(__FILE__).parent_path()`. The GUI resolves output relative to the exe (`ExeDirectory()` in `gui/frame.cpp`), which is the project root.
+- Toolchain and SDK live at hard-coded absolute paths (`E:/MinGW64/mingw64/bin`, `E:/GalaxySDK`); there is no CMake/Makefile.
+- Task `C/C++: g++.exe 生成活动文件` is VS Code's generic per-file compile with no SDK include paths - it fails on this project's sources; keep it non-default.
+- All file writes/caches must stay inside the project root (user requirement). Ask before downloading/installing anything or writing outside the root.
+
+## GUI architecture (`gui/`)
+
+- `main.cpp`: Win32 window + controls. Left panel (camera combo, connect, exposure/gain edits with ranges, pixel format combo, three trigger rows, TriggerDelay edit, save-folder picker (COM `IFileOpenDialog`, `CoInitializeEx` in `wWinMain`), stats incl. saved-frame count, save BMP); right side two preview panels painted via `StretchDIBits` with a backbuffer: "原始图像" and "处理后图像（接口预留）". 33 ms timer polls `CameraWorker::Snapshot()`. Painting rules (do not regress - they fix resize ghosting): the main window must NOT use `WS_CLIPCHILDREN` (GroupBox paints no own background, so excluded child areas keep stale pixels after move/resize); `WM_PAINT` paints only the two preview rects (BitBlt from the backbuffer); the rest of the background comes from the class brush (`hbrBackground = COLOR_BTNFACE`) plus `WM_CTLCOLORSTATIC`/`WM_CTLCOLORBTN` returning the BTNFACE brush; `WM_SIZE` calls `RedrawWindow(hwnd, ..., RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW)` so child controls repaint with the parent.
+- `device.h/.cpp`: `CameraWorker` = command queue + one worker thread that owns the `GX_DEV_HANDLE`. UI commands go through `SubmitSync`/async queue (pimpl in device.cpp). Worker states: `ACQ_IDLE`, `ACQ_SINGLE_READY` (soft trigger, acquisition left running, each click = `TriggerSoftware` + `GXGetImage`), `ACQ_TIMED` (StepTimed: trigger every N ms), `ACQ_EXTERNAL` (StepExternal: `GXGetImage` poll with 200 ms timeout; timeout = no trigger pulse, normal). Errors are never fatal: worker posts `WM_APP_WORKER_ERROR` (heap `std::wstring*`, UI shows `MessageBoxW`), `WM_APP_STATE_CHANGE` (wParam = `AcqState`), and `WM_APP_SAVE_DIR` (heap `std::wstring*`, new/cleared save dir). Frames are published to `latestRaw`/`latestProcessed` shared slots (CRITICAL_SECTION) and copied to the UI by shared_ptr. Auto-save: `SetSaveDir` stores an ANSI dir in the worker; `PublishFrame` (hit by all three trigger modes) calls `SaveFrameToDisk` -> `SaveBmp` with a `YYYYMMDD_HHMMSS_%06u` filename and increments `stats.savedFrames`; a save failure posts an error, clears the dir, and notifies the UI via `WM_APP_SAVE_DIR`. `Open` also reads the `TriggerDelay` float feature (expert visibility, min 0 / max 3000000 on this camera); `SetFloat` special-cases `ExposureTime`/`Gain` (auto off) and `TriggerDelay` (selects `TriggerSelector=FrameStart` first).
+- `frame.h/.cpp`: `Image` = BGR24 8-bit top-down, layout identical to OpenCV `CV_8UC3` (wrap with `cv::Mat(h, w, CV_8UC3, img.data.data(), img.step)` zero-copy). `ConvertToBgr` supports Mono8 / BayerRG8/GR8/GB8/BG8 (via SDK `DxRaw8toRGB24Ex` from DxImageProc.dll, `DX_ORDER_BGR`) / RGB8 / BGR8. `SaveBmp`, `MeanBrightness`, `ExeDirectory`.
+- `process.h/.cpp`: **the image-processing hook**. `Image ProcessFrame(const Image& rawBgr)` is called on the worker thread after each frame conversion; non-empty return shows in the right preview panel, empty shows placeholder. Current implementation is an OpenCV pass-through demo (wraps the Image zero-copy as `cv::Mat`, `copyTo`, returns a copy) proving the OpenCV pipeline; no model is loaded. Extend/replace `process.cpp` for model inference (`cv::dnn::readNetFromONNX` example in the header comment); exceptions from it are caught, reported once, and never stop acquisition.
+- `util.h`: inline ANSI<->UTF-8<->UTF-16 conversion helpers. Convention: internal error strings are UTF-8 `std::string`, UI text is UTF-16 `std::wstring`, Galaxy `char*` error details are system ANSI.
+- Feature conventions: exposure/gain use `GXGetFloatValue`/`GXSetFloatValue` with clamp to `[dMin, dMax]` and quantization by `dInc`, value read back after set. `TriggerSelector=FrameStart`, `TriggerMode=Off` while configuring, then `TriggerSource` (`Software` or `Line1/2/3`), `TriggerActivation=RisingEdge`, `TriggerMode=On`, `AcquisitionStart`. Pixel format is applied at each acquisition start (combo default `BayerRG8`). External trigger source choices are hard-coded Line1/Line2/Line3 (the C API cannot enumerate enum entries; unsupported lines fail with a clear SDK error popup).
+
+## CLI architecture (`camera.cpp`)
+
+Flow: `CameraSession` RAII (`GXInitLib`) -> `selectCamera()` enumerates only GigE (`GXUpdateAllDeviceListEx(GX_TL_TYPE_GEV, ...)`) -> open by SN with `GX_ACCESS_CONTROL` (exclusive: close Galaxy Viewer first) -> configure features -> `PayloadSize` buffer -> `AcquisitionStart` -> `TriggerSoftware` -> one `GXGetImage` -> `AcquisitionStop` -> `saveBmp()` -> exit. `check()` throws `std::runtime_error`; `setOptionalEnum()` skips absent/non-writable features; `setManualValue()` clamps + quantizes. Pixel format is set in code (currently `BayerRG8`; the check() error label still says "PixelFormat Mono8" - cosmetic). `No GigE camera found.` with exit 1 is expected with no camera attached. Tunables are `constexpr` at the top of the file.
+
+## OpenCV (`third_party/opencv`)
+
+- `third_party/opencv-src`: OpenCV 4.13.0 source (shallow clone of the Gitee mirror `https://gitee.com/mirrors/opencv.git`; GitHub is unreachable from this machine). Kept for rebuilds.
+- `third_party/opencv`: install prefix. Headers in `include/opencv2`, static libs in `x64/mingw/staticlib`: `libopencv_world4130.a` (core + imgproc + imgcodecs + dnn combined) plus its 3rdparty deps `liblibprotobuf.a`, `liblibjpeg-turbo.a`, `liblibpng.a`, `liblibopenjp2.a`, `libzlib.a`. No extra DLLs needed at runtime.
+- Rebuild (~3 min at `--parallel 16`): configure `third_party/opencv-src` -> `third_party/opencv-build` with `-G "MinGW Makefiles"`, `-DCMAKE_BUILD_TYPE=Release`, the MinGW gcc/g++/mingw32-make paths, `-DCMAKE_INSTALL_PREFIX=E:/Code/C/third_party/opencv`, `-DBUILD_LIST=core,imgproc,imgcodecs,dnn -DBUILD_opencv_world=ON -DBUILD_SHARED_LIBS=OFF -DBUILD_opencv_highgui=OFF`, all `WITH_*=OFF` (IPP/OpenCL/FFmpeg/Qt/Win32UI/CUDA/OpenGL/VTK/OpenEXR/TIFF/WebP/Jasper), `-DWITH_PROTOBUF=ON -DBUILD_PROTOBUF=ON`; then `cmake --build ... --parallel 16`, `cmake --install ...`, delete `opencv-build`. Set `TMP`/`TEMP` to `<root>/.tmp`.
+- `BUILD_opencv_highgui=OFF` must be passed explicitly: in 4.13 letting it default ON while all GUI backends are off fails world configuration (`Unknown CMake command ocv_highgui_configure_target`).
+- Configure must stay offline: `WITH_IPP=OFF` (otherwise it tries to download ippicv from GitHub); protobuf/flatbuffers/zlib/png/jpeg/openjpeg are built from bundled sources.
+- Linking the static world needs `-lole32` (OpenCV core tempfile; found via `x64/mingw/staticlib/OpenCVModules.cmake` INTERFACE_LINK_LIBRARIES for the rest).

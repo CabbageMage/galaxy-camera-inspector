@@ -1,0 +1,112 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Build camera GUI (MinGW x64)",
+            "type": "process",
+            "command": "E:/MinGW64/mingw64/bin/g++.exe",
+            "args": [
+                "-std=c++17",
+                "-Os",
+                "-s",
+                "-static",
+                "-Wall",
+                "-Wextra",
+                "-municode",
+                "-mwindows",
+                "-isystem",
+                "E:/GalaxySDK/Development/VC SDK/inc",
+                "-isystem",
+                "${workspaceFolder}/third_party/opencv/include",
+                "${workspaceFolder}/gui/main.cpp",
+                "${workspaceFolder}/gui/device.cpp",
+                "${workspaceFolder}/gui/frame.cpp",
+                "${workspaceFolder}/gui/process.cpp",
+                "E:/GalaxySDK/Development/VC SDK/lib/x64/GxIAPI.lib",
+                "E:/GalaxySDK/Development/VC SDK/lib/x64/DxImageProc.lib",
+                "-L",
+                "${workspaceFolder}/third_party/opencv/x64/mingw/staticlib",
+                "-lopencv_world4130",
+                "-llibprotobuf",
+                "-llibjpeg-turbo",
+                "-llibpng",
+                "-llibopenjp2",
+                "-lzlib",
+                "-lpthread",
+                "-lole32",
+                "-luuid",
+                "-o",
+                "${workspaceFolder}/camera_gui.exe"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "env": {
+                    "TMP": "${workspaceFolder}/.tmp",
+                    "TEMP": "${workspaceFolder}/.tmp"
+                }
+            },
+            "problemMatcher": [
+                "$gcc"
+            ],
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            }
+        },
+        {
+            "label": "Build Galaxy camera (MinGW x64)",
+            "type": "process",
+            "command": "E:/MinGW64/mingw64/bin/g++.exe",
+            "args": [
+                "-std=c++17",
+                "-g",
+                "-O0",
+                "-Wall",
+                "-Wextra",
+                "-isystem",
+                "E:/GalaxySDK/Development/VC SDK/inc",
+                "${workspaceFolder}/camera.cpp",
+                "E:/GalaxySDK/Development/VC SDK/lib/x64/GxIAPI.lib",
+                "-o",
+                "${workspaceFolder}/camera.exe"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "env": {
+                    "TMP": "${workspaceFolder}/.tmp",
+                    "TEMP": "${workspaceFolder}/.tmp"
+                }
+            },
+            "problemMatcher": [
+                "$gcc"
+            ],
+            "group": {
+                "kind": "build",
+                "isDefault": false
+            }
+        },
+        {
+            "type": "cppbuild",
+            "label": "C/C++: g++.exe 生成活动文件",
+            "command": "E:/MinGW64/mingw64/bin/g++.exe",
+            "args": [
+                "-fdiagnostics-color=always",
+                "-g",
+                "${file}",
+                "-o",
+                "${fileDirname}\\${fileBasenameNoExtension}.exe"
+            ],
+            "options": {
+                "cwd": "E:/MinGW64/mingw64/bin"
+            },
+            "problemMatcher": [
+                "$gcc"
+            ],
+            "group": {
+                "kind": "build",
+                "isDefault": false
+            },
+            "detail": "调试器生成的任务。"
+        }
+    ]
+}

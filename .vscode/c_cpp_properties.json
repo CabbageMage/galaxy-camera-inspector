@@ -1,0 +1,17 @@
+{
+    "configurations": [
+        {
+            "name": "MinGW x64",
+            "includePath": [
+                "${workspaceFolder}",
+                "${workspaceFolder}/third_party/opencv/include",
+                "E:/GalaxySDK/Development/VC SDK/inc"
+            ],
+            "compilerPath": "E:/MinGW64/mingw64/bin/g++.exe",
+            "cStandard": "c99",
+            "cppStandard": "c++17",
+            "intelliSenseMode": "windows-gcc-x64"
+        }
+    ],
+    "version": 4
+}

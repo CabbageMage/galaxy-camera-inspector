@@ -1,0 +1,17 @@
+# 构建产物
+*.exe
+*.o
+*.obj
+
+# 采集输出图像（自动保存的 BMP 很大，不进版本库）
+*.bmp
+pic/
+
+# 临时/缓存目录（VS Code 构建任务把 TMP/TEMP 指向这里）
+.tmp/
+
+# 第三方依赖：OpenCV 源码与静态库体积大，可按 CLAUDE.md 中的命令重建
+third_party/
+
+# 本机工具配置
+.claude/settings.local.json

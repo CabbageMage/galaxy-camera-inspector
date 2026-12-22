@@ -18,6 +18,8 @@
                 "E:/GalaxySDK/Development/VC SDK/inc",
                 "-isystem",
                 "${workspaceFolder}/third_party/opencv/include",
+                "-isystem",
+                "${workspaceFolder}/third_party/onnxruntime/build/native/include",
                 "${workspaceFolder}/gui/main.cpp",
                 "${workspaceFolder}/gui/device.cpp",
                 "${workspaceFolder}/gui/frame.cpp",

@@ -1,4 +1,4 @@
-// gui/process.h -- 图像处理接口：YOLO11n 缺陷检测（best.onnx，检测到显卡时走 GPU/OpenCL 推理）。
+// gui/process.h -- 图像处理接口：YOLO11n 缺陷检测（best.onnx，优先 ONNX Runtime + DirectML GPU 推理）。
 #pragma once
 
 #include "frame.h"
@@ -8,7 +8,7 @@ struct ProcessResult
 {
     Image image;            // 处理后图像（空 = 界面右侧显示占位提示）
     double inferMs = 0.0;   // 本次处理耗时（毫秒：预处理 + 推理 + 后处理 + 绘制）
-    bool usedGpu = false;   // true = 本次用显卡（OpenCL）推理，false = CPU
+    bool usedGpu = false;   // true = 本次用显卡推理（DirectML 或 OpenCL），false = CPU
 };
 
 // 采集线程每拿到一帧，先转换为统一的 BGR24 Image（8bit 三通道交错、行主序、
@@ -19,8 +19,10 @@ struct ProcessResult
 // 当前实现（process.cpp）：
 //   - 加载 exe 同目录的 best.onnx（Ultralytics YOLO11n 检测模型，输入 640x640，
 //     类别 0=stain 污渍 / 1=missing_teeth 缺齿；元数据见 ONNX 内 names）
-//   - 显卡检测：有可用的 OpenCL 设备（NVIDIA/AMD/Intel 显卡驱动）则用 GPU 推理
-//     （DNN_TARGET_OPENCL），否则用 CPU；GPU 推理失败时自动回退 CPU 重试
+//   - 推理后端优先级：
+//       1) ONNX Runtime + DirectML 执行提供者（GPU，DX12）——onnxruntime.dll 放 exe 同目录、
+//          运行时动态加载（无需链接库）；DirectML 会话失败自动退回 ORT CPU；
+//       2) onnxruntime.dll 不存在时回退 OpenCV dnn（OpenCL/CPU）
 //   - letterbox 到 640 -> 推理 -> 置信度过滤(0.25) -> 按类 NMS(0.45)
 //   - 边框/类别/置信度绘制在原图副本上返回，供界面右侧"处理后图像"区域显示
 //   - inferMs 记录本次处理耗时，usedGpu 记录本次推理后端，界面状态框实时显示

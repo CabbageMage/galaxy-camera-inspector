@@ -280,12 +280,12 @@ void CreateControls()
     MakeCtl(L"STATIC", L"未设置（不自动保存）", SS_LEFT | SS_PATHELLIPSIS, 18, 508, 294, 20,
             ID_LBL_SAVE_DIR);
 
-    MakeCtl(L"BUTTON", L"状态", BS_GROUPBOX, 8, 540, 314, 90, 0);
-    MakeCtl(L"STATIC", L"帧数: 0    FPS: 0.0", SS_LEFT, 18, 562, 294, 60, ID_LBL_STATS);
+    MakeCtl(L"BUTTON", L"状态", BS_GROUPBOX, 8, 540, 314, 104, 0);
+    MakeCtl(L"STATIC", L"帧数: 0    FPS: 0.0", SS_LEFT, 18, 562, 294, 74, ID_LBL_STATS);
 
-    MakeCtl(L"BUTTON", L"保存当前帧 BMP", BS_PUSHBUTTON | WS_TABSTOP, 10, 638, 150, 28,
+    MakeCtl(L"BUTTON", L"保存当前帧 BMP", BS_PUSHBUTTON | WS_TABSTOP, 10, 652, 150, 28,
             ID_BTN_SAVE);
-    MakeCtl(L"STATIC", L"就绪", SS_LEFT, 10, 674, 310, 20, ID_LBL_STATUS);
+    MakeCtl(L"STATIC", L"就绪", SS_LEFT, 10, 688, 310, 20, ID_LBL_STATUS);
 
     const wchar_t* formats[] = { L"Mono8", L"BayerRG8", L"BayerGR8", L"BayerGB8", L"BayerBG8",
                                  L"RGB8", L"BGR8" };
@@ -450,13 +450,15 @@ void OnTimer()
         InvalidateRect(g_hwnd, &g_procRect, FALSE);
     }
 
-    wchar_t buf[320]{};
+    wchar_t buf[384]{};
     if (stats.totalFrames > 0) {
-        swprintf(buf, 320, L"帧数: %llu    FPS: %.1f\n分辨率: %d x %d    平均亮度: %.1f",
+        swprintf(buf, 384, L"帧数: %llu    FPS: %.1f\n分辨率: %d x %d    平均亮度: %.1f",
                  static_cast<unsigned long long>(stats.totalFrames), stats.fps, stats.width,
                  stats.height, stats.meanBrightness);
+        swprintf(buf + wcslen(buf), 384 - wcslen(buf), L"\n推理: %.1f ms  ", stats.inferMs);
+        wcscat(buf, stats.inferGpu ? L"(GPU)" : L"(CPU)");
         if (stats.savedFrames > 0) {
-            swprintf(buf + wcslen(buf), 320 - wcslen(buf), L"\n已保存: %llu 帧",
+            swprintf(buf + wcslen(buf), 384 - wcslen(buf), L"\n已保存: %llu 帧",
                      static_cast<unsigned long long>(stats.savedFrames));
         }
     } else {

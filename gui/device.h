@@ -42,6 +42,8 @@ struct AcquisitionStats
     uint64_t savedFrames = 0;   // 自动保存到磁盘的帧数
     double fps = 0.0;
     double meanBrightness = 0.0;
+    double inferMs = 0.0;       // 最近一帧的推理（处理）耗时
+    bool inferGpu = false;      // 最近一帧是否使用 GPU 推理
     int width = 0;
     int height = 0;
 };

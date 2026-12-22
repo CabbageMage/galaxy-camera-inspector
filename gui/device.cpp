@@ -767,7 +767,7 @@ void CameraWorker::Impl::PublishFrame(GX_FRAME_DATA& frame)
                              static_cast<size_t>(frame.nImgSize));
     auto rawPtr = std::make_shared<Image>(std::move(raw));
 
-    Image processed;
+    ProcessResult processed;
     try {
         processed = ProcessFrame(*rawPtr);
     } catch (const std::exception& e) {
@@ -797,8 +797,8 @@ void CameraWorker::Impl::PublishFrame(GX_FRAME_DATA& frame)
     EnterCriticalSection(&frameCs);
     latestRaw = rawPtr;
     ++rawSeq;
-    if (!processed.empty()) {
-        latestProcessed = std::make_shared<Image>(std::move(processed));
+    if (!processed.image.empty()) {
+        latestProcessed = std::make_shared<Image>(std::move(processed.image));
         ++procSeq;
     } else if (latestProcessed) {
         latestProcessed.reset();
@@ -809,6 +809,8 @@ void CameraWorker::Impl::PublishFrame(GX_FRAME_DATA& frame)
     stats.width = frame.nWidth;
     stats.height = frame.nHeight;
     stats.meanBrightness = mean;
+    stats.inferMs = processed.inferMs;
+    stats.inferGpu = processed.usedGpu;
     const ULONGLONG now = GetTickCount64();
     if (fpsWindowStart == 0) {
         fpsWindowStart = now;

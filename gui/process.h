@@ -1,4 +1,4 @@
-// gui/process.h -- 图像处理接口：YOLO11n 缺陷检测（best.onnx，优先 ONNX Runtime + DirectML GPU 推理）。
+// gui/process.h -- 图像处理接口：YOLO11n 缺陷检测（best_512_320.onnx，优先 ONNX Runtime + DirectML GPU 推理）。
 #pragma once
 
 #include "frame.h"
@@ -17,7 +17,7 @@ struct ProcessResult
 //     ProcessResult ProcessFrame(const Image& raw);
 //
 // 当前实现（process.cpp）：
-//   - 加载 exe 同目录的 best.onnx（Ultralytics YOLO11n 检测模型，输入 640x640，
+//   - 加载 exe 同目录的 best_512_320.onnx（Ultralytics YOLO11n 检测模型，输入 512x320，
 //     类别 0=stain 污渍 / 1=missing_teeth 缺齿；元数据见 ONNX 内 names）
 //   - 推理后端优先级：
 //       1) ONNX Runtime + DirectML 执行提供者（GPU，DX12）——onnxruntime.dll 放 exe 同目录、

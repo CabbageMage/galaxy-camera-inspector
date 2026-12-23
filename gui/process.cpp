@@ -5,9 +5,9 @@
 //   2. OpenCV dnn（OPENCL/CPU）：onnxruntime.dll 不存在时的兜底路径（原有实现）。
 // 检测结果（边框 + 类别 + 置信度）绘制在画面副本上，返回给界面右侧"处理后图像"区显示。
 //
-// 模型信息（来自 ONNX 元数据）：
-//   输入 : images  [1, 3, 640, 640]   RGB, 归一化 1/255, 无内置 NMS
-//   输出 : output0 [1, 4+2, 8400]     cx,cy,w,h + 2 类分数（已 sigmoid）
+// 模型信息（来自 ONNX 元数据，best_512_320.onnx，imgsz [320, 512] = [高, 宽]）：
+//   输入 : images  [1, 3, 320, 512]   RGB, 归一化 1/255, 无内置 NMS
+//   输出 : output0 [1, 4+2, 3360]     cx,cy,w,h + 2 类分数（已 sigmoid）
 //   类别 : 0 = stain（污渍）, 1 = missing_teeth（缺齿）
 #include "process.h"
 
@@ -33,14 +33,15 @@
 
 namespace {
 
-const char* const kModelFile = "best.onnx";   // 与 exe 同目录
-constexpr int kInputSize = 640;               // 模型固定输入尺寸
+const char* const kModelFile = "best_512_320.onnx";   // 与 exe 同目录（YOLO11n，输入 512x320）
+constexpr int kInputW = 512;   // 模型固定输入宽（ONNX 元数据 imgsz [320, 512] = [高, 宽]）
+constexpr int kInputH = 320;   // 模型固定输入高
 constexpr float kConfThreshold = 0.25f;       // 置信度阈值
 constexpr float kNmsThreshold = 0.45f;        // NMS IoU 阈值
 
 // 是否允许显卡推理：优先 ONNX Runtime + DirectML(GPU)；回退到 OpenCV 时对应 OpenCL。
-// 实测（RTX 3050 Laptop，YOLO11n @640，参考值见 CLAUDE.md）：
-//   ORT DirectML ~10-20 ms/帧 > ORT CPU / OpenCV CPU ~75 ms/帧 >> OpenCV OpenCL ~280 ms/帧。
+// 实测（RTX 3050 Laptop，YOLO11n，参考值见 CLAUDE.md）：
+//   ORT DirectML @512x320 ~8 ms/帧、@640 ~12 ms/帧；OpenCV CPU ~75 ms/帧；OpenCV OpenCL ~280 ms/帧。
 // 设为 false 可强制 CPU（ORT 不附加 DirectML，OpenCV 回退也不开 OpenCL）。
 constexpr bool kPreferGpu = true;
 
@@ -208,7 +209,7 @@ OrtContext* GetOrt()
 cv::Mat OrtRun(OrtContext& s, const cv::Mat& blob, bool& usedGpu)
 {
     const OrtApi* api = s.api;
-    const int64_t inputShape[4] = {1, 3, kInputSize, kInputSize};
+    const int64_t inputShape[4] = {1, 3, kInputH, kInputW};
     const char* inNames[] = { s.inputName.c_str() };
     const char* outNames[] = { s.outputName.c_str() };
 
@@ -455,19 +456,19 @@ ProcessResult ProcessFrame(const Image& rawBgr)
     const cv::Mat in(rawBgr.height, rawBgr.width, CV_8UC3,
                      const_cast<uint8_t*>(rawBgr.data.data()), rawBgr.step);
 
-    // 1. LetterBox：保持比例缩放到 640x640 内，右下补 (114,114,114)（Ultralytics 约定）。
-    const float scale = std::min(static_cast<float>(kInputSize) / static_cast<float>(in.cols),
-                                 static_cast<float>(kInputSize) / static_cast<float>(in.rows));
+    // 1. LetterBox：保持比例缩放到 512x320 内，右下补 (114,114,114)（Ultralytics 约定）。
+    const float scale = std::min(static_cast<float>(kInputW) / static_cast<float>(in.cols),
+                                 static_cast<float>(kInputH) / static_cast<float>(in.rows));
     const int newW = static_cast<int>(std::lround(in.cols * scale));
     const int newH = static_cast<int>(std::lround(in.rows * scale));
     cv::Mat letter;
     cv::resize(in, letter, cv::Size(newW, newH), 0, 0, cv::INTER_LINEAR);
-    cv::copyMakeBorder(letter, letter, 0, kInputSize - newH, 0, kInputSize - newW,
+    cv::copyMakeBorder(letter, letter, 0, kInputH - newH, 0, kInputW - newW,
                        cv::BORDER_CONSTANT, cv::Scalar(114, 114, 114));
 
-    // 2. 预处理成 [1,3,640,640] float（模型期望 RGB、1/255），两种后端共用。
+    // 2. 预处理成 [1,3,320,512] float（模型期望 RGB、1/255），两种后端共用。
     const cv::Mat blob = cv::dnn::blobFromImage(letter, 1.0 / 255.0,
-                                                cv::Size(kInputSize, kInputSize), cv::Scalar(),
+                                                cv::Size(kInputW, kInputH), cv::Scalar(),
                                                 true, false);
 
     // 3. 推理：优先 ONNX Runtime + DirectML(GPU)；DLL 缺失时回退 OpenCV dnn。

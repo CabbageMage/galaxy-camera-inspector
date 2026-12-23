@@ -10,9 +10,6 @@ pic/
 # 临时/缓存目录（VS Code 构建任务把 TMP/TEMP 指向这里）
 .tmp/
 
-# OpenCL 内核编译缓存（运行时自动生成）
-ocl_cache/
-
 # 第三方依赖：OpenCV 源码与静态库体积大，可按 CLAUDE.md 中的命令重建
 third_party/
 

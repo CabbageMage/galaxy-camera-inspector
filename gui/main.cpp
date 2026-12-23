@@ -1,5 +1,5 @@
 // gui/main.cpp -- 银河相机调试工具：Win32 GUI。
-// 左侧参数/控制面板，右侧"原始图像"与"处理后图像（接口预留）"双预览区。
+// 左侧参数/控制面板，右侧"原始图像"与"处理后图像"（检测框叠加）双预览区。
 // 所有错误通过消息框提示，程序不会因相机/SDK 错误退出。
 #define NOMINMAX
 #include <windows.h>
@@ -761,8 +761,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
                 // 与子控件自行绘制，避免父窗口的绘制覆盖子控件造成重影。
                 PaintPanel(g_memDC, g_rawRect, g_viewRaw, L"原始图像",
                            L"尚无图像：连接相机后点击“软触发采集一次”");
-                PaintPanel(g_memDC, g_procRect, g_viewProc, L"处理后图像（接口预留）",
-                           L"预留区域：接入 ProcessFrame 后在此显示处理结果");
+                PaintPanel(g_memDC, g_procRect, g_viewProc, L"处理后图像",
+                           L"尚无处理结果：采集后在此显示检测框");
                 const RECT panels[2] = { g_rawRect, g_procRect };
                 for (const RECT& r : panels) {
                     const int w = r.right - r.left;

@@ -5,6 +5,7 @@
             "includePath": [
                 "${workspaceFolder}",
                 "${workspaceFolder}/third_party/opencv/include",
+                "${workspaceFolder}/third_party/onnxruntime/build/native/include",
                 "E:/GalaxySDK/Development/VC SDK/inc"
             ],
             "compilerPath": "E:/MinGW64/mingw64/bin/g++.exe",

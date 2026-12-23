@@ -14,8 +14,8 @@ enum GX_AUTO_CONNECTION_STATUS_ENTRY : int;
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <exception>
 #include <mutex>
-#include <stdexcept>
 #include <thread>
 #include <utility>
 
@@ -477,7 +477,6 @@ void CameraWorker::Impl::HandleStartTimed(Command& cmd)
         return;
     }
 
-    StopAcquisitionInternal();
     if (stateFlag != ACQ_IDLE) {
         SetState(ACQ_IDLE);
     }
@@ -509,7 +508,6 @@ void CameraWorker::Impl::HandleStartExternal(Command& cmd)
         return;
     }
 
-    StopAcquisitionInternal();
     if (stateFlag != ACQ_IDLE) {
         SetState(ACQ_IDLE);
     }

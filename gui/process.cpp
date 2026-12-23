@@ -1,8 +1,6 @@
 // gui/process.cpp -- YOLO11n 缺陷检测推理实现。
-// 推理后端优先级：
-//   1. ONNX Runtime + DirectML（GPU，DirectX 12）：onnxruntime.dll 放在 exe 同目录，
-//      运行时动态加载（无链接库依赖）；DirectML 会话创建/推理失败会自动退回 ORT CPU。
-//   2. OpenCV dnn（OPENCL/CPU）：onnxruntime.dll 不存在时的兜底路径（原有实现）。
+// 推理后端：ONNX Runtime + DirectML（GPU，DirectX 12）。onnxruntime.dll 放在 exe 同目录，
+// 运行时动态加载（无链接库依赖）；DirectML 会话创建/推理失败会自动退回 ORT CPU。
 // 检测结果（边框 + 类别 + 置信度）绘制在画面副本上，返回给界面右侧"处理后图像"区显示。
 //
 // 模型信息（来自 ONNX 元数据，best_512_320.onnx，imgsz [320, 512] = [高, 宽]）：
@@ -18,7 +16,6 @@
 
 #include <onnxruntime_c_api.h>
 #include <opencv2/core.hpp>
-#include <opencv2/core/ocl.hpp>
 #include <opencv2/dnn.hpp>
 #include <opencv2/imgproc.hpp>
 
@@ -39,10 +36,8 @@ constexpr int kInputH = 320;   // 模型固定输入高
 constexpr float kConfThreshold = 0.25f;       // 置信度阈值
 constexpr float kNmsThreshold = 0.45f;        // NMS IoU 阈值
 
-// 是否允许显卡推理：优先 ONNX Runtime + DirectML(GPU)；回退到 OpenCV 时对应 OpenCL。
-// 实测（RTX 3050 Laptop，YOLO11n，参考值见 CLAUDE.md）：
-//   ORT DirectML @512x320 ~8 ms/帧、@640 ~12 ms/帧；OpenCV CPU ~75 ms/帧；OpenCV OpenCL ~280 ms/帧。
-// 设为 false 可强制 CPU（ORT 不附加 DirectML，OpenCV 回退也不开 OpenCL）。
+// 是否优先用显卡推理（DirectML）。实测（RTX 3050 Laptop，YOLO11n @512x320）：DirectML ~8 ms/帧。
+// 设为 false 可强制 CPU（不附加 DirectML 执行提供者）。
 constexpr bool kPreferGpu = true;
 
 // 类别名与模型元数据 names 一致；换模型时改这里（数量以模型输出为准，多出的自动用 classN 兜底）
@@ -65,7 +60,7 @@ std::string ClassName(int cls)
 }
 
 // ===========================================================================
-// 后端一：ONNX Runtime + DirectML（优先，GPU 推理）
+// ONNX Runtime + DirectML 推理
 // ===========================================================================
 
 using DmlAppendFn = OrtStatus* (ORT_API_CALL*)(OrtSessionOptions*, int);
@@ -127,23 +122,25 @@ struct OrtContext
     }
 
     // 初始化：动态加载 DLL → 建环境 → 读模型 → 建会话（DirectML 失败自动退 ORT CPU）。
-    // 返回 false 表示 onnxruntime.dll 不可用（调用方回退 OpenCV 推理）；其它错误抛异常。
-    bool Initialize()
+    // DLL 缺失/损坏/版本不符或模型读取失败时抛异常（界面弹窗一次，下次采集中再重试）。
+    void Initialize()
     {
-        module = LoadLibraryW(L"onnxruntime.dll"); // 优先从 exe 同目录加载
+        module = LoadLibraryW(L"onnxruntime.dll"); // 从 exe 同目录加载
         if (!module) {
-            return false;
+            throw std::runtime_error(
+                "加载 onnxruntime.dll 失败：请确认 onnxruntime.dll 与 onnxruntime_providers_shared.dll "
+                "位于 exe 同目录。");
         }
         using GetApiBaseFn = const OrtApiBase* (ORT_API_CALL*)();
         const auto getApiBase = reinterpret_cast<GetApiBaseFn>(
             reinterpret_cast<void*>(GetProcAddress(module, "OrtGetApiBase")));
         if (!getApiBase) {
-            return false;
+            throw std::runtime_error("onnxruntime.dll 缺少 OrtGetApiBase 导出，文件可能损坏。");
         }
         const OrtApiBase* base = getApiBase();
         api = base ? base->GetApi(ORT_API_VERSION) : nullptr;
         if (!api) {
-            return false;
+            throw std::runtime_error("onnxruntime.dll 版本不兼容：请更新为与头文件匹配的 ORT 版本。");
         }
         dmlAppend = reinterpret_cast<DmlAppendFn>(reinterpret_cast<void*>(
             GetProcAddress(module, "OrtSessionOptionsAppendExecutionProvider_DML")));
@@ -155,8 +152,8 @@ struct OrtContext
         const std::string path = ExeDirectory() + "\\" + kModelFile;
         std::ifstream file(path, std::ios::binary | std::ios::ate);
         if (!file) {
-            throw std::runtime_error("加载模型失败（" + path +
-                                     "）：请确认 best.onnx 位于 exe 同目录。");
+            throw std::runtime_error("加载模型失败（" + path + "）：请确认 " + kModelFile +
+                                     " 位于 exe 同目录。");
         }
         const std::streamsize size = file.tellg();
         file.seekg(0);
@@ -188,24 +185,22 @@ struct OrtContext
         CheckOrt(api, api->SessionGetOutputName(session, 0, allocator, &name), "ORT 读取输出名");
         outputName = name;
         allocator->Free(allocator, name);
-        return true;
     }
 };
 
-// 取全局 ORT 会话；onnxruntime.dll 不存在时返回 nullptr（回退 OpenCV 推理）。
-OrtContext* GetOrt()
+// 全局 ORT 上下文（懒初始化；失败抛异常，界面弹窗一次，下次采集中再重试）。
+OrtContext& GetOrt()
 {
     static OrtContext ort;
-    static bool attempted = false;
-    static bool available = false;
-    if (!attempted) {
-        attempted = true;
-        available = ort.Initialize();
+    static bool initialized = false;
+    if (!initialized) {
+        ort.Initialize();
+        initialized = true;
     }
-    return available ? &ort : nullptr;
+    return ort;
 }
 
-// 用 ORT 跑一帧。blob 为 [1,3,640,640] CV_32F 连续内存；返回 [1, 4+nc, 8400] 的 float Mat 拷贝。
+// 用 ORT 跑一帧。blob 为 [1,3,320,512] CV_32F 连续内存；返回 [1, 4+nc, 3360] 的 float Mat 拷贝。
 cv::Mat OrtRun(OrtContext& s, const cv::Mat& blob, bool& usedGpu)
 {
     const OrtApi* api = s.api;
@@ -266,78 +261,6 @@ cv::Mat OrtRun(OrtContext& s, const cv::Mat& blob, bool& usedGpu)
     }
     api->ReleaseValue(output);
     usedGpu = s.gpu;
-    return out;
-}
-
-// ===========================================================================
-// 后端二：OpenCV dnn（回退路径，onnxruntime.dll 不存在时使用）
-// ===========================================================================
-
-// OpenCV 路径当前是否走 OpenCL：由 Model() 初始化时检测决定，运行期失败会回退为 false。
-bool g_ocvUseGpu = false;
-
-// OpenCV 路径的显卡状态判断：存在可用的 OpenCL 设备即视为有显卡。
-bool OcvGpuAvailable()
-{
-    if (!cv::ocl::haveOpenCL() || !cv::ocl::useOpenCL()) {
-        return false;
-    }
-    try {
-        cv::ocl::Context& ctx = cv::ocl::Context::getDefault();
-        if (ctx.ndevices() <= 0) {
-            return false;
-        }
-        return ctx.device(0).available();
-    } catch (const cv::Exception&) {
-        return false;
-    }
-}
-
-// 懒加载 OpenCV 模型（失败抛异常，界面弹窗一次，下次采集中再重试）。
-cv::dnn::Net& Model()
-{
-    static cv::dnn::Net net;
-    static bool loaded = false;
-    if (!loaded) {
-        const std::string path = ExeDirectory() + "\\" + kModelFile;
-        try {
-            net = cv::dnn::readNetFromONNX(path);
-        } catch (const cv::Exception& e) {
-            throw std::runtime_error("加载模型失败（" + path + "）：请确认 best.onnx 位于 exe 同目录。" +
-                                     std::string(e.msg));
-        }
-        // OpenCL 内核编译缓存固定到 exe 同目录的 ocl_cache（项目内），
-        // 避免默认写到系统临时目录（%TEMP%\opencv\...）。
-        const std::string oclCacheDir = ExeDirectory() + "\\ocl_cache";
-        _putenv_s("OPENCV_OPENCL_CACHE_DIR", oclCacheDir.c_str());
-
-        // 显卡检测：能识别到显卡就调用显卡推理，否则用 CPU（kPreferGpu 可强制关闭）。
-        g_ocvUseGpu = kPreferGpu && OcvGpuAvailable();
-        net.setPreferableBackend(cv::dnn::DNN_BACKEND_OPENCV);
-        net.setPreferableTarget(g_ocvUseGpu ? cv::dnn::DNN_TARGET_OPENCL : cv::dnn::DNN_TARGET_CPU);
-        loaded = true;
-    }
-    return net;
-}
-
-// 用 OpenCV dnn 跑一帧；GPU(OpenCL) 失败时自动回退 CPU 重试一次。
-cv::Mat OpenCvRun(const cv::Mat& blob, bool& usedGpu)
-{
-    cv::dnn::Net& net = Model();
-    cv::Mat out;
-    try {
-        net.setInput(blob, "images");
-        out = net.forward();
-    } catch (const cv::Exception&) {
-        if (!g_ocvUseGpu) {
-            throw;
-        }
-        g_ocvUseGpu = false; // 驱动/显存等运行时问题：本进程此后固定用 CPU
-        net.setPreferableTarget(cv::dnn::DNN_TARGET_CPU);
-        net.setInput(blob, "images");
-        out = net.forward();
-    }
-    usedGpu = g_ocvUseGpu;
     return out;
 }
 
@@ -466,19 +389,14 @@ ProcessResult ProcessFrame(const Image& rawBgr)
     cv::copyMakeBorder(letter, letter, 0, kInputH - newH, 0, kInputW - newW,
                        cv::BORDER_CONSTANT, cv::Scalar(114, 114, 114));
 
-    // 2. 预处理成 [1,3,320,512] float（模型期望 RGB、1/255），两种后端共用。
+    // 2. 预处理成 [1,3,320,512] float（模型期望 RGB、1/255）。
     const cv::Mat blob = cv::dnn::blobFromImage(letter, 1.0 / 255.0,
                                                 cv::Size(kInputW, kInputH), cv::Scalar(),
                                                 true, false);
 
-    // 3. 推理：优先 ONNX Runtime + DirectML(GPU)；DLL 缺失时回退 OpenCV dnn。
+    // 3. 推理：ONNX Runtime + DirectML(GPU)，失败自动退 ORT CPU。
     bool usedGpu = false;
-    cv::Mat out;
-    if (OrtContext* ort = GetOrt()) {
-        out = OrtRun(*ort, blob, usedGpu);
-    } else {
-        out = OpenCvRun(blob, usedGpu);
-    }
+    const cv::Mat out = OrtRun(GetOrt(), blob, usedGpu);
 
     // 4. 解码 + NMS + 绘制。
     const std::vector<Detection> dets = Decode(out, scale, in.cols, in.rows);

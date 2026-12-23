@@ -18,7 +18,6 @@ enum GX_AUTO_CONNECTION_STATUS_ENTRY : int;
 namespace {
 
 constexpr double exposureUs = 2000.0;
-constexpr double gainDb = 0.0;
 constexpr uint32_t discoveryTimeoutMs = 1000;
 constexpr uint32_t frameTimeoutMs = 5000;
 
@@ -253,10 +252,8 @@ int main(int argc, char* argv[])
         setOptionalEnum(device, "ExposureMode", "Timed");
         setOptionalEnum(device, "ExposureAuto", "Off");
         setOptionalEnum(device, "GainAuto", "Off");
-        /*setOptionalEnum(device, "GainSelector", "All");*/
-        check(GXSetEnumValueByString(device, "PixelFormat", "BayerRG8"), "PixelFormat Mono8");
+        check(GXSetEnumValueByString(device, "PixelFormat", "BayerRG8"), "PixelFormat BayerRG8");
         setManualValue(device, "ExposureTime", exposureUs);
-        /*setManualValue(device, "Gain", gainDb);*/
         check(GXSetEnumValueByString(device, "TriggerMode", "On"), "TriggerMode On");
         check(GXSetEnumValueByString(device, "TriggerSource", "Software"), "TriggerSource");
 

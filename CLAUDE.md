@@ -65,7 +65,7 @@ Flow: `CameraSession` RAII (`GXInitLib`) -> `selectCamera()` enumerates only Gig
 ## ONNX Runtime (`third_party/onnxruntime`)
 
 - Source: NuGet package `Microsoft.ML.OnnxRuntime.DirectML` 1.24.4 (nuget.org / China mirror `nuget.azure.cn`), extracted here: C API headers in `build/native/include` (`onnxruntime_c_api.h`, `ORT_API_VERSION` 24), native DLLs in `runtimes/win-x64/native`.
-- Runtime deployment: `onnxruntime.dll` + `onnxruntime_providers_shared.dll` are copied next to `camera_gui.exe` (project root; git-ignored). `DirectML.dll` comes from the OS (`C:\Windows\System32`, Win10 1903+) and the MSVC runtime (msvcp140/vcruntime140) is expected on the system - both present on the dev machine.
+- Runtime deployment: `onnxruntime.dll` + `onnxruntime_providers_shared.dll` live at the project root next to `camera_gui.exe` and are checked into git, so a fresh clone can run right after building without extra downloads. `DirectML.dll` comes from the OS (`C:\Windows\System32`, Win10 1903+) and the MSVC runtime (msvcp140/vcruntime140) is expected on the system - both present on the dev machine.
 - No link-time dependency: `gui/process.cpp` loads `onnxruntime.dll` dynamically; if it is missing or older than `ORT_API_VERSION` inference raises a clear error (popup once per acquisition start). The DLLs are required at runtime next to the exe. The GUI build only needs `-isystem ${workspaceFolder}/third_party/onnxruntime/build/native/include` (see `tasks.json`).
 - To upgrade ORT: extract a newer `microsoft.ml.onnxruntime.directml.<ver>.nupkg` into this folder, copy the two win-x64 DLLs to the root, rebuild (header API version must match the DLL).
 

@@ -13,9 +13,5 @@ pic/
 # 第三方依赖：OpenCV 源码与静态库体积大，可按 CLAUDE.md 中的命令重建
 third_party/
 
-# ONNX Runtime 运行时 DLL（与 exe 同目录；包在 third_party/onnxruntime，获取方式见 CLAUDE.md）
-onnxruntime.dll
-onnxruntime_providers_shared.dll
-
 # 本机工具配置
 .claude/settings.local.json

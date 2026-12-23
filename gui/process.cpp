@@ -1,11 +1,11 @@
-// gui/process.cpp -- YOLO11n 缺陷检测推理实现。
+// gui/process.cpp -- ZipperInformer 缺陷检测推理实现（测试接入）。
 // 推理后端：ONNX Runtime + DirectML（GPU，DirectX 12）。onnxruntime.dll 放在 exe 同目录，
 // 运行时动态加载（无链接库依赖）；DirectML 会话创建/推理失败会自动退回 ORT CPU。
 // 检测结果（边框 + 类别 + 置信度）绘制在画面副本上，返回给界面右侧"处理后图像"区显示。
 //
-// 模型信息（来自 ONNX 元数据，best_512_320.onnx，imgsz [320, 512] = [高, 宽]）：
-//   输入 : images  [1, 3, 320, 512]   RGB, 归一化 1/255, 无内置 NMS
-//   输出 : output0 [1, 4+2, 3360]     cx,cy,w,h + 2 类分数（已 sigmoid）
+// 模型信息（ZipperInformer.onnx，输入/输出由探针确认）：
+//   输入 : rgb        [1, 3, 1200, 1920]  uint8, NCHW, RGB 原始像素（不缩放不归一化）
+//   输出 : detections [N, 6]              float: x1,y1,x2,y2,score,class_id（模型内部已做 NMS）
 //   类别 : 0 = stain（污渍）, 1 = missing_teeth（缺齿）
 #include "process.h"
 
@@ -16,7 +16,6 @@
 
 #include <onnxruntime_c_api.h>
 #include <opencv2/core.hpp>
-#include <opencv2/dnn.hpp>
 #include <opencv2/imgproc.hpp>
 
 #include <algorithm>
@@ -30,11 +29,10 @@
 
 namespace {
 
-const char* const kModelFile = "best_512_320.onnx";   // 与 exe 同目录（YOLO11n，输入 512x320）
-constexpr int kInputW = 512;   // 模型固定输入宽（ONNX 元数据 imgsz [320, 512] = [高, 宽]）
-constexpr int kInputH = 320;   // 模型固定输入高
-constexpr float kConfThreshold = 0.25f;       // 置信度阈值
-constexpr float kNmsThreshold = 0.45f;        // NMS IoU 阈值
+const char* const kModelFile = "ZipperInformer.onnx";   // 与 exe 同目录（自定义检测模型）
+constexpr int kInputW = 1920;   // 模型固定输入宽（rgb uint8 [1,3,1200,1920] NCHW RGB）
+constexpr int kInputH = 1200;   // 模型固定输入高
+constexpr float kConfThreshold = 0.25f;       // 置信度阈值（模型输出已含 NMS）
 
 // 是否优先用显卡推理（DirectML）。实测（RTX 3050 Laptop，YOLO11n @512x320）：DirectML ~8 ms/帧。
 // 设为 false 可强制 CPU（不附加 DirectML 执行提供者）。
@@ -200,19 +198,18 @@ OrtContext& GetOrt()
     return ort;
 }
 
-// 用 ORT 跑一帧。blob 为 [1,3,320,512] CV_32F 连续内存；返回 [1, 4+nc, 3360] 的 float Mat 拷贝。
-cv::Mat OrtRun(OrtContext& s, const cv::Mat& blob, bool& usedGpu)
+// 用 ORT 跑一帧。输入为连续内存张量（形状/类型由调用方给定）；返回输出张量的 float Mat 拷贝。
+cv::Mat OrtRun(OrtContext& s, const void* data, size_t bytes, const int64_t* shape, size_t rank,
+               ONNXTensorElementDataType dtype, bool& usedGpu)
 {
     const OrtApi* api = s.api;
-    const int64_t inputShape[4] = {1, 3, kInputH, kInputW};
     const char* inNames[] = { s.inputName.c_str() };
     const char* outNames[] = { s.outputName.c_str() };
 
     OrtValue* input = nullptr;
     CheckOrt(api,
-             api->CreateTensorWithDataAsOrtValue(s.memoryInfo, blob.data,
-                                                 blob.total() * blob.elemSize(), inputShape, 4,
-                                                 ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &input),
+             api->CreateTensorWithDataAsOrtValue(s.memoryInfo, const_cast<void*>(data), bytes,
+                                                 shape, rank, dtype, &input),
              "ORT 创建输入张量");
 
     const OrtValue* inputs[] = { input };
@@ -254,7 +251,9 @@ cv::Mat OrtRun(OrtContext& s, const cv::Mat& blob, bool& usedGpu)
             sizes[i] = static_cast<int>(dims[i]);
         }
         out.create(static_cast<int>(dimCount), sizes.data(), CV_32F);
-        std::memcpy(out.data, data, out.total() * sizeof(float));
+        if (out.total() > 0) {
+            std::memcpy(out.data, data, out.total() * sizeof(float));
+        }
     } catch (...) {
         api->ReleaseValue(output);
         throw;
@@ -268,75 +267,37 @@ cv::Mat OrtRun(OrtContext& s, const cv::Mat& blob, bool& usedGpu)
 // 解码 / NMS / 绘制（与推理后端无关）
 // ===========================================================================
 
-// 解码 + 按类别 NMS + 把边框从 640 letterbox 坐标还原到原图坐标。
-std::vector<Detection> Decode(const cv::Mat& out, float scale, int imgW, int imgH)
+// 解码 ZipperInformer 输出 detections [N,6]：每行 x1,y1,x2,y2,score,class_id（模型内部已做 NMS），
+// 坐标为模型输入分辨率 (1920x1200) 下的像素值，按 scaleX/scaleY 换回原图坐标。
+std::vector<Detection> Decode(const cv::Mat& out, float scaleX, float scaleY, int imgW, int imgH)
 {
-    // out: [1, 4+nc, 8400]
-    if (out.dims != 3 || out.size[1] <= 4) {
-        throw std::runtime_error("模型输出形状不符合 YOLO 检测格式");
+    if (out.dims != 2 || out.size[1] != 6) {
+        throw std::runtime_error("模型输出形状不符合检测格式（应为 [N,6]）");
     }
-    const int rows = out.size[1];
-    const int cols = out.size[2];
-    const int ncls = rows - 4;
-    const float* data = out.ptr<float>();
-
+    const int rows = out.size[0];
+    const float* data = rows > 0 ? out.ptr<float>() : nullptr;
     std::vector<Detection> dets;
-    for (int i = 0; i < cols; ++i) {
-        int best = -1;
-        float bestScore = 0.f;
-        for (int c = 0; c < ncls; ++c) {
-            const float s = data[(4 + c) * cols + i];
-            if (s > bestScore) {
-                bestScore = s;
-                best = c;
-            }
-        }
-        if (best < 0 || bestScore < kConfThreshold) {
+    for (int r = 0; r < rows; ++r) {
+        const float* row = data + r * 6;
+        const float score = row[4];
+        if (score < kConfThreshold) {
             continue;
         }
-        const float cx = data[0 * cols + i];
-        const float cy = data[1 * cols + i];
-        const float w = data[2 * cols + i];
-        const float h = data[3 * cols + i];
-        // letterbox 左上贴齐，只需除以缩放比例；再钳位到原图范围。
-        const float x1 = std::clamp((cx - w * 0.5f) / scale, 0.f, static_cast<float>(imgW));
-        const float y1 = std::clamp((cy - h * 0.5f) / scale, 0.f, static_cast<float>(imgH));
-        const float x2 = std::clamp((cx + w * 0.5f) / scale, 0.f, static_cast<float>(imgW));
-        const float y2 = std::clamp((cy + h * 0.5f) / scale, 0.f, static_cast<float>(imgH));
+        const float x1 = std::clamp(row[0] * scaleX, 0.f, static_cast<float>(imgW));
+        const float y1 = std::clamp(row[1] * scaleY, 0.f, static_cast<float>(imgH));
+        const float x2 = std::clamp(row[2] * scaleX, 0.f, static_cast<float>(imgW));
+        const float y2 = std::clamp(row[3] * scaleY, 0.f, static_cast<float>(imgH));
         if (x2 - x1 < 1.f || y2 - y1 < 1.f) {
             continue;
         }
         Detection d;
         d.box = cv::Rect(cv::Point(static_cast<int>(std::lround(x1)), static_cast<int>(std::lround(y1))),
                          cv::Point(static_cast<int>(std::lround(x2)), static_cast<int>(std::lround(y2))));
-        d.score = bestScore;
-        d.cls = best;
+        d.score = score;
+        d.cls = static_cast<int>(std::lround(row[5]));
         dets.push_back(d);
     }
-
-    // 按类别分别做 NMS，避免不同类别的重叠框互相抑制。
-    std::vector<Detection> kept;
-    for (int c = 0; c < ncls; ++c) {
-        std::vector<cv::Rect> boxes;
-        std::vector<float> scores;
-        std::vector<int> owners;
-        for (int i = 0; i < static_cast<int>(dets.size()); ++i) {
-            if (dets[i].cls == c) {
-                boxes.push_back(dets[i].box);
-                scores.push_back(dets[i].score);
-                owners.push_back(i);
-            }
-        }
-        if (boxes.empty()) {
-            continue;
-        }
-        std::vector<int> picked;
-        cv::dnn::NMSBoxes(boxes, scores, kConfThreshold, kNmsThreshold, picked);
-        for (const int k : picked) {
-            kept.push_back(dets[owners[k]]);
-        }
-    }
-    return kept;
+    return dets;
 }
 
 void DrawDetections(cv::Mat& img, const std::vector<Detection>& dets)
@@ -379,41 +340,48 @@ ProcessResult ProcessFrame(const Image& rawBgr)
     const cv::Mat in(rawBgr.height, rawBgr.width, CV_8UC3,
                      const_cast<uint8_t*>(rawBgr.data.data()), rawBgr.step);
 
-    // 1. LetterBox：保持比例缩放到 512x320 内，右下补 (114,114,114)（Ultralytics 约定）。
-    const float scale = std::min(static_cast<float>(kInputW) / static_cast<float>(in.cols),
-                                 static_cast<float>(kInputH) / static_cast<float>(in.rows));
-    const int newW = static_cast<int>(std::lround(in.cols * scale));
-    const int newH = static_cast<int>(std::lround(in.rows * scale));
-    cv::Mat letter;
-    cv::resize(in, letter, cv::Size(newW, newH), 0, 0, cv::INTER_LINEAR);
-    cv::copyMakeBorder(letter, letter, 0, kInputH - newH, 0, kInputW - newW,
-                       cv::BORDER_CONSTANT, cv::Scalar(114, 114, 114));
+    // 1. 预处理成模型输入：RGB、NCHW、uint8，[1,3,1200,1920]（与原图同分辨率，不缩放不归一化；
+    //    若输入分辨率不同则缩放到 1920x1200，检测框随后按比例还原）。
+    //    用 mixChannels 一次遍历把 BGR 拆成 R/G/B 三个连续平面，直接写入复用的 CHW 缓冲。
+    cv::Mat modelInput = in;
+    if (in.cols != kInputW || in.rows != kInputH) {
+        cv::resize(in, modelInput, cv::Size(kInputW, kInputH), 0, 0, cv::INTER_LINEAR);
+    }
+    static std::vector<uint8_t> chw; // 复用缓冲区（仅在采集线程中调用，无并发）
+    const size_t planeSize = static_cast<size_t>(kInputW) * kInputH;
+    chw.resize(3 * planeSize);
+    cv::Mat planes[3] = {
+        cv::Mat(kInputH, kInputW, CV_8UC1, chw.data()),
+        cv::Mat(kInputH, kInputW, CV_8UC1, chw.data() + planeSize),
+        cv::Mat(kInputH, kInputW, CV_8UC1, chw.data() + 2 * planeSize),
+    };
+    const int fromTo[] = {2, 0, 1, 1, 0, 2}; // 平面0=R(源通道2) 平面1=G(源1) 平面2=B(源0)
+    cv::mixChannels(&modelInput, 1, planes, 3, fromTo, 3);
 
-    // 2. 预处理成 [1,3,320,512] float（模型期望 RGB、1/255）。
-    const cv::Mat blob = cv::dnn::blobFromImage(letter, 1.0 / 255.0,
-                                                cv::Size(kInputW, kInputH), cv::Scalar(),
-                                                true, false);
-
-    // 3. 推理：ONNX Runtime + DirectML(GPU)，失败自动退 ORT CPU。
+    // 2. 推理：ONNX Runtime + DirectML(GPU)，失败自动退 ORT CPU。
     bool usedGpu = false;
-    const cv::Mat out = OrtRun(GetOrt(), blob, usedGpu);
+    const int64_t inputShape[4] = {1, 3, kInputH, kInputW};
+    const cv::Mat out = OrtRun(GetOrt(), chw.data(), chw.size(), inputShape, 4,
+                               ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8, usedGpu);
 
-    // 4. 解码 + NMS + 绘制。
-    const std::vector<Detection> dets = Decode(out, scale, in.cols, in.rows);
-    cv::Mat annotated = in.clone();
-    DrawDetections(annotated, dets);
+    // 3. 解码（模型输出 [N,6] 已含 NMS）。
+    const float scaleX = static_cast<float>(in.cols) / kInputW;
+    const float scaleY = static_cast<float>(in.rows) / kInputH;
+    const std::vector<Detection> dets = Decode(out, scaleX, scaleY, in.cols, in.rows);
 
-    // 5. 拷贝回 Image（BGR24 布局）。
+    // 4. 原图拷贝一次到结果 Image 并就地画框（避免 clone + 二次整帧拷贝）。
     ProcessResult result;
-    result.image.create(annotated.cols, annotated.rows);
-    if (annotated.isContinuous()) {
-        std::memcpy(result.image.data.data(), annotated.data, result.image.data.size());
+    result.image.create(in.cols, in.rows);
+    if (in.isContinuous()) {
+        std::memcpy(result.image.data.data(), in.data, result.image.data.size());
     } else {
-        for (int y = 0; y < annotated.rows; ++y) {
+        for (int y = 0; y < in.rows; ++y) {
             std::memcpy(result.image.data.data() + static_cast<size_t>(y) * result.image.step,
-                        annotated.ptr(y), result.image.step);
+                        in.ptr(y), result.image.step);
         }
     }
+    cv::Mat annotated(in.rows, in.cols, CV_8UC3, result.image.data.data(), result.image.step);
+    DrawDetections(annotated, dets);
     result.inferMs =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - startTime)
             .count();

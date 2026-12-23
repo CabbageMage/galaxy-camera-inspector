@@ -849,10 +849,62 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
+// 便携分发自举：发布包 exe 旁带 GenTL\GxGVTL.cti 时，把 GenICam 环境变量指向包内，
+// 再重启自身使变量生效。GxIAPI.dll 在进程加载期（早于本函数）就会读取
+// GENICAM_GENTL64_PATH，因此只能在子进程启动前用环境块传入。
+// 返回 true 表示已启动子进程，当前进程直接退出。
+// 开发目录（无 GenTL 子目录）不触发，行为与之前完全一致。
+bool PortableBootstrap()
+{
+    wchar_t exePath[MAX_PATH]{};
+    if (GetModuleFileNameW(nullptr, exePath, MAX_PATH) == 0) {
+        return false;
+    }
+    wchar_t* slash = wcsrchr(exePath, L'\\');
+    if (!slash) {
+        return false;
+    }
+    *slash = L'\0';
+    const std::wstring dir(exePath);
+    const std::wstring gentlDir = dir + L"\\GenTL";
+    if (GetFileAttributesW((gentlDir + L"\\GxGVTL.cti").c_str()) == INVALID_FILE_ATTRIBUTES) {
+        return false; // 非便携包布局
+    }
+    const std::wstring cacheDir = dir + L"\\xml_cache";
+    auto envIs = [](const wchar_t* name, const std::wstring& value) {
+        wchar_t buf[MAX_PATH * 4]{};
+        const DWORD n = GetEnvironmentVariableW(name, buf, MAX_PATH * 4);
+        return n == value.size() && _wcsicmp(buf, value.c_str()) == 0;
+    };
+    if (envIs(L"GENICAM_GENTL64_PATH", gentlDir) && envIs(L"GENICAM_CACHE_V3_0", cacheDir) &&
+        envIs(L"GALAXY_GENICAM_CACHE", cacheDir)) {
+        return false; // 环境已就绪（自举后的子进程）
+    }
+    SetEnvironmentVariableW(L"GENICAM_GENTL64_PATH", gentlDir.c_str());
+    SetEnvironmentVariableW(L"GENICAM_CACHE_V3_0", cacheDir.c_str());
+    SetEnvironmentVariableW(L"GALAXY_GENICAM_CACHE", cacheDir.c_str());
+    CreateDirectoryW(cacheDir.c_str(), nullptr); // XML 缓存目录（忽略已存在）
+
+    std::wstring cmd = GetCommandLineW();
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si,
+                        &pi)) {
+        return false; // 重启失败：继续用现有环境运行，不阻塞
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
+}
+
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow)
 {
+    if (PortableBootstrap()) {
+        return 0; // 已用便携环境重启自身，当前进程退出
+    }
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); // 文件夹选择对话框需要 COM
 
     g_font = CreateFontW(-13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
